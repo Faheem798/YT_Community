@@ -177,6 +177,7 @@ async def get_leaderboard(
     
     return leaderboard
 
+
 @router.post("/subscribe-channel")
 async def subscribe_to_channel(
     channel_id: str,
@@ -234,3 +235,11 @@ async def unsubscribe_from_channel(
         "message": "Channel removed from subscriptions", 
         "subscribed_channels": current_user.subscribed_channels
     }
+
+
+@router.get("/subscriptions", response_model=List[str])
+async def get_subscribed_channels(
+    current_user: User = Depends(verify_token)
+):
+    """Get list of user's subscribed channels"""
+    return current_user.subscribed_channels or []

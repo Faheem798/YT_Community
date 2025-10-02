@@ -233,6 +233,15 @@ async def send_message(
     # Update or create conversation
     await update_conversation(current_user.id, message_data.receiver_id, message.id, session)
     
+    # Send notification to receiver - ADD THIS SECTION
+    from app.services.notification_service import NotificationService
+    await NotificationService.notify_new_message(
+        session=session,
+        user_id=message_data.receiver_id,
+        sender_username=current_user.username,
+        sender_id=current_user.id
+    )
+    
     return MessageResponse(
         id=message.id,
         sender_id=message.sender_id,

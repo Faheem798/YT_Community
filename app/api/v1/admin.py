@@ -5,6 +5,8 @@ from sqlmodel import select, and_, or_, desc, asc, func
 from typing import List, Optional
 from sqlalchemy import or_, case
 from datetime import datetime, timedelta
+from sqlalchemy import cast, String
+import json
 
 from app.core.database import get_session
 from app.core.security import require_admin
@@ -97,8 +99,8 @@ async def get_admin_dashboard(
 async def get_users_admin(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
-    status: Optional[UserStatus] = None,
-    search: Optional[str] = None,
+    status: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
     sort_by: str = Query("created_at", regex="^(created_at|total_points|last_login)$"),
     order: str = Query("desc", regex="^(asc|desc)$"),
     admin_user: User = Depends(require_admin),
@@ -271,6 +273,7 @@ async def adjust_user_points(
         "reason": reason
     }
 
+
 @router.get("/videos/pending")
 async def get_pending_videos(
     skip: int = Query(0, ge=0),
@@ -330,6 +333,59 @@ async def get_pending_videos(
         "limit": limit
     }
 
+# @router.put("/videos/{video_id}")
+# async def update_video_admin(
+#     video_id: int,
+#     update_data: AdminVideoUpdate,
+#     admin_user: User = Depends(require_admin),
+#     session: AsyncSession = Depends(get_session)
+# ):
+#     """Update video with admin controls"""
+    
+#     video_result = await session.execute(select(Video).where(Video.id == video_id))
+#     video = video_result.scalar_one_or_none()
+    
+#     if not video:
+#         raise HTTPException(
+#             status_code=status.HTTP_404_NOT_FOUND,
+#             detail="Video not found"
+#         )
+    
+#     # Update fields
+#     if update_data.status is not None:
+#         video.status = update_data.status
+#         if update_data.status == VideoStatus.APPROVED:
+#             video.approved_at = datetime.utcnow()
+    
+#     if update_data.admin_notes is not None:
+#         video.admin_notes = update_data.admin_notes
+    
+#     # Update percentage fields with validation
+#     percentage_fields = [
+#         ('view_percentage', update_data.view_percentage),
+#         ('like_percentage', update_data.like_percentage),
+#         ('comment_percentage', update_data.comment_percentage),
+#         ('subscribe_percentage', update_data.subscribe_percentage),
+#         ('embed_percentage', update_data.embed_percentage),
+#         ('direct_link_percentage', update_data.direct_link_percentage),
+#         ('copy_text_percentage', update_data.copy_text_percentage)
+#     ]
+    
+#     for field_name, new_value in percentage_fields:
+#         if new_value is not None:
+#             setattr(video, field_name, new_value)
+    
+#     video.updated_at = datetime.utcnow()
+    
+#     await session.commit()
+    
+#     return {
+#         "message": "Video updated successfully",
+#         "video_id": video_id,
+#         "status": video.status,
+#         "admin_notes": video.admin_notes
+#     }
+
 @router.put("/videos/{video_id}")
 async def update_video_admin(
     video_id: int,
@@ -347,6 +403,9 @@ async def update_video_admin(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Video not found"
         )
+    
+    # Track old status for notifications
+    old_status = video.status
     
     # Update fields
     if update_data.status is not None:
@@ -375,6 +434,24 @@ async def update_video_admin(
     video.updated_at = datetime.utcnow()
     
     await session.commit()
+    
+    # Send notification if status changed
+    if old_status != video.status:
+        from app.services.notification_service import NotificationService
+        
+        if video.status == VideoStatus.APPROVED:
+            await NotificationService.notify_video_approved(
+                session=session,
+                user_id=video.author_id,
+                video=video
+            )
+        elif video.status == VideoStatus.REJECTED:
+            await NotificationService.notify_video_rejected(
+                session=session,
+                user_id=video.author_id,
+                video=video,
+                reason=update_data.admin_notes
+            )
     
     return {
         "message": "Video updated successfully",
@@ -455,15 +532,25 @@ async def get_system_analytics(
     ]
     
     # Top categories - handle JSON array properly
-    videos_result = await session.execute(select(Video.categories, func.count(Video.id).label("count")).group_by(Video.categories))
-    
+    videos_result = await session.execute(
+        select(
+            cast(Video.categories, String), 
+            func.count(Video.id).label("count")
+        ).group_by(
+            cast(Video.categories, String)
+        )
+    )
+
     category_stats = {}
-    for categories, count in videos_result.all():
-        if categories:  # Check if categories is not None
-            for category in categories:
-                category_stats[category] = category_stats.get(category, 0) + count
-    
-    top_categories = sorted(category_stats.items(), key=lambda x: x[1], reverse=True)[:10]
+    for categories_str, count in videos_result.all():
+        if categories_str:  # stringified JSON array
+            try:
+                categories = json.loads(categories_str)
+                for category in categories:
+                    category_stats[category] = category_stats.get(category, 0) + count
+            except Exception:
+                pass
+            top_categories = sorted(category_stats.items(), key=lambda x: x[1], reverse=True)[:10]
     
     return {
         "daily_registrations": daily_registrations,
@@ -516,3 +603,4 @@ async def get_fraud_reports(
         "skip": skip,
         "limit": limit
     }
+

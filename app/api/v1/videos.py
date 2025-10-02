@@ -9,6 +9,7 @@ import json
 
 from app.core.database import get_session
 from app.core.security import verify_token
+from app.core.optional_security import optional_verify_token
 from app.models.user import User
 from app.models.video import Video, VideoView, VideoComment, PointTransaction, VideoStatus, ViewingMode
 from app.schemas.video import VideoCreate, VideoInteraction, CommentCreate
@@ -139,10 +140,16 @@ async def get_videos(
     category: Optional[str] = None,
     sort_by: str = Query("recent", regex="^(recent|top|most_relevant)$"),
     status: VideoStatus = Query(VideoStatus.APPROVED),
-    current_user: Optional[User] = Depends(verify_token),
+    current_user: Optional[User] = Depends(optional_verify_token),
     session: AsyncSession = Depends(get_session)
 ):
     """Get videos with filters and pagination"""
+    
+    # Only require authentication for non-approved videos
+    if status != VideoStatus.APPROVED:
+        if not current_user:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required for non-approved videos.")
+        # Optionally, restrict to admin or author here
     
     # Base query
     query = select(Video).where(Video.status == status)
@@ -211,7 +218,7 @@ async def get_videos(
 @router.get("/{video_id}", response_model=dict)
 async def get_video(
     video_id: int,
-    current_user: Optional[User] = Depends(verify_token),
+    current_user: Optional[User] = Depends(optional_verify_token),
     session: AsyncSession = Depends(get_session)
 ):
     """Get detailed video information"""
@@ -544,6 +551,28 @@ async def complete_video_session(
     video.total_points_distributed += points_earned
     
     await session.commit()
+    
+    # Send notification for points earned - ADD THIS SECTION
+    if points_earned > 0:
+        from app.services.notification_service import NotificationService
+        await NotificationService.notify_points_earned(
+            session=session,
+            user_id=current_user.id,
+            points=points_earned,
+            reason=f"Watched and engaged with video: {video.title[:50]}...",
+            video_id=video_id
+        )
+    
+    # Check for milestones and notify video author - ADD THIS SECTION
+    if video.total_views in [100, 500, 1000, 5000, 10000]:
+        from app.services.notification_service import NotificationService
+        await NotificationService.notify_video_milestone(
+            session=session,
+            user_id=video.author_id,
+            video=video,
+            milestone="views",
+            value=video.total_views
+        )
     
     # Clean up session
     try:

@@ -53,6 +53,7 @@ class UserResponse(BaseModel):
     youtube_channel_name: Optional[str] = None
     youtube_channel_logo: Optional[str] = None
     youtube_channel_url: Optional[str] = None
+    youtube_api_key: Optional[str] = None
     total_points: int
     points_earned: int
     points_spent: int
